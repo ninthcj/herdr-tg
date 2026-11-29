@@ -155,27 +155,6 @@ export class HerdrTelegramBridge {
     }
 
     info.address = addr;
-    if (info.name !== desiredName) {
-      try {
-        await this.tg.call("editForumTopic", {
-          chat_id: this.config.chatId,
-          message_thread_id: info.threadId,
-          name: desiredName,
-        });
-        info.name = desiredName;
-        this.saveState();
-      } catch (err) {
-        const desc = String(err.description || "");
-        if (desc.includes("TOPIC_ID_INVALID") || desc.includes("MESSAGE_THREAD_NOT_FOUND")) {
-          delete this.state.topics[key];
-          this.saveState();
-          return null;
-        }
-        if (!desc.includes("TOPIC_NOT_MODIFIED")) {
-          console.error(`[herdr-tg] editForumTopic failed for ${key}:`, err.message);
-        }
-      }
-    }
     return info;
   }
 
@@ -256,19 +235,21 @@ export class HerdrTelegramBridge {
         this.saveState();
 
         if (becameAttention) {
-          const label =
-            st === "blocked"
-              ? `🔴 ${t.address} 等待确认`
-              : `✅ ${t.address} 已完成`;
           const notifyMode = this.config.notifyMode || "auto";
-          const silent =
-            notifyMode === "off"
+          const shouldPush =
+            notifyMode === "on"
               ? true
-              : notifyMode === "on"
+              : notifyMode === "off"
                 ? false
-                : !waitingForPhoneReply;
-          console.log(`[herdr-tg] push ${t.address} st=${st} fromPhone=${waitingForPhoneReply} mode=${notifyMode} silent=${silent}`);
-          this.scheduleScreenPush(key, label, 1500, silent, st);
+                : waitingForPhoneReply;
+          console.log(`[herdr-tg] attention ${t.address} st=${st} fromPhone=${waitingForPhoneReply} mode=${notifyMode} push=${shouldPush}`);
+          if (shouldPush) {
+            const label =
+              st === "blocked"
+                ? `🔴 ${t.address} 等待确认`
+                : `✅ ${t.address} 已完成`;
+            this.scheduleScreenPush(key, label, 1500, false, st);
+          }
         }
       }
     } catch (err) {
@@ -280,6 +261,15 @@ export class HerdrTelegramBridge {
         setTimeout(() => this.reconcileWithHerdr(false), 150);
       }
     }
+  }
+
+  async snapshotBaselineTail(addr, info) {
+    try {
+      const readLines = Math.max(this.config.readLines || 60, 60);
+      const raw = await hcRead(addr, readLines);
+      const lines = cleanTerminalLines(raw);
+      info.lastTail = lines.filter((l) => l.trim()).slice(-8);
+    } catch {}
   }
 
   scheduleScreenPush(key, reason, delayMs = 1500, silent = false, status = "idle") {
@@ -555,6 +545,7 @@ export class HerdrTelegramBridge {
         const payload = rest.slice(idx + 1);
         const found = this.findTopicByAddress(addr);
         if (found) {
+          await this.snapshotBaselineTail(addr, found.info);
           found.info.awaitingReply = true;
           this.saveState();
         }
@@ -592,7 +583,7 @@ export class HerdrTelegramBridge {
         if (mode === "auto" || mode === "on" || mode === "off") {
           this.config.notifyMode = mode;
           this.saveConfig();
-          const label = mode === "auto" ? "仅手机发起响铃" : mode === "on" ? "全部响铃" : "全部静音";
+          const label = mode === "auto" ? "仅推手机发起" : mode === "on" ? "全部推送" : "关闭自动推送";
           await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: `已切换：${label}` });
         }
       } else if (data === "open_new") {
@@ -738,9 +729,9 @@ export class HerdrTelegramBridge {
       const mode = this.config.notifyMode || "auto";
       buttons.push([
         { text: "➕ 新建对话", callback_data: "open_new" },
-        { text: mode === "auto" ? "🔔 仅手机响✓" : "🔔 仅手机响", callback_data: "notify:auto" },
-        { text: mode === "on" ? "🔊 全响✓" : "🔊 全响", callback_data: "notify:on" },
-        { text: mode === "off" ? "🔕 全静音✓" : "🔕 全静音", callback_data: "notify:off" },
+        { text: mode === "auto" ? "🔔 仅手机✓" : "🔔 仅手机", callback_data: "notify:auto" },
+        { text: mode === "on" ? "🔊 全推送✓" : "🔊 全推送", callback_data: "notify:on" },
+        { text: mode === "off" ? "🔕 关推送✓" : "🔕 关推送", callback_data: "notify:off" },
       ]);
       await this.tg.call("sendMessage", {
         chat_id: chatId,
@@ -802,10 +793,10 @@ export class HerdrTelegramBridge {
       const mode = this.config.notifyMode || "auto";
       const desc =
         mode === "auto"
-          ? "auto (ring only for phone-initiated prompts; desktop responses sync silently)"
+          ? "auto (only push replies for phone-initiated prompts; desktop turns are not pushed)"
           : mode === "on"
-            ? "on (ring for all done/blocked updates)"
-            : "off (always silent)";
+            ? "on (push all done/blocked updates, including desktop turns)"
+            : "off (disable automatic pushes; use /read manually)";
       await this.tg.call("sendMessage", {
         chat_id: chatId,
         ...(threadId ? { message_thread_id: threadId } : {}),
@@ -1003,6 +994,7 @@ export class HerdrTelegramBridge {
         outbound = caption ? `${caption}\n${deliveredPath}` : deliveredPath;
       }
 
+      await this.snapshotBaselineTail(addr, info);
       info.awaitingReply = true;
       this.saveState();
       await hcSend(addr, outbound);
