@@ -1,16 +1,23 @@
+import { unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expandUserPath, readJson, writeJson } from "./config.mjs";
 import { cleanTerminalLines, escapeHtml, extractDeltaLines, hashText, splitForTelegram } from "./format.mjs";
 import {
+  captureHerdrShot,
   detectInstalledAgents,
+  extractMachine,
+  focusInHerdrApp,
   getAgentApp,
   getSessionKey,
   getStatusState,
+  hcFileRead,
   hcFullLiveSnapshot,
+  hcInterrupt,
   hcKeys,
   hcKill,
+  hcPut,
   hcRead,
   hcSend,
   isAgentTerminal,
@@ -39,7 +46,7 @@ function terminalKeyboard(address, status = "idle") {
     { text: "📄 刷新", callback_data: `read:${address}` },
     { text: "⏎ 回车", callback_data: `key:${address}:enter` },
     { text: "⎋ Esc", callback_data: `key:${address}:esc` },
-    { text: "⛔ 中断", callback_data: `key:${address}:ctrl+c` },
+    { text: "⛔ 中断", callback_data: `interrupt:${address}` },
   ];
   if (status === "blocked") {
     return {
@@ -447,12 +454,12 @@ export class HerdrTelegramBridge {
     const spaces = await listHerdrSpaces();
     const seen = new Set();
     const options = [];
-    const addOpt = (label, folder, spaceId = null) => {
-      const norm = expandUserPath(folder);
+    const addOpt = (label, folder, spaceId = null, machine = null) => {
+      const norm = machine ? `${machine}:${folder}` : expandUserPath(folder);
       if (seen.has(norm)) return;
       seen.add(norm);
       const token = Math.random().toString(36).slice(2, 10);
-      this.pendingDirChoices.set(token, { agent, folder: norm, spaceId });
+      this.pendingDirChoices.set(token, { agent, folder: machine ? folder : norm, spaceId, machine });
       if (this.pendingDirChoices.size > 40) {
         const firstKey = this.pendingDirChoices.keys().next().value;
         this.pendingDirChoices.delete(firstKey);
@@ -460,10 +467,11 @@ export class HerdrTelegramBridge {
       options.push([{ text: label, callback_data: `new_go:${token}` }]);
     };
 
-    addOpt(`🏠 Home (${basename(home) || "~"})`, home, null);
+    addOpt(`🏠 Home (${basename(home) || "~"})`, home, null, null);
     for (const sp of spaces) {
-      if (sp.folder && !sp.machine) {
-        addOpt(`📁 ${sp.name || basename(sp.folder)} · ${sp.folder}`, sp.folder, sp.id);
+      if (sp.folder) {
+        const prefix = sp.machine ? `🌐 [${sp.machine}] ` : "📁 ";
+        addOpt(`${prefix}${sp.name || basename(sp.folder)} · ${sp.folder}`, sp.folder, sp.id, sp.machine || null);
       }
     }
 
@@ -471,27 +479,58 @@ export class HerdrTelegramBridge {
       chat_id: chatId,
       ...(threadId ? { message_thread_id: threadId } : {}),
       parse_mode: "HTML",
-      text: `Pick a directory for <b>${escapeHtml(agent)}</b> (or send <code>/new ${escapeHtml(agent)} /path/to/dir</code>):`,
+      disable_notification: true,
+      text: `为 <b>${escapeHtml(agent)}</b> 选择目录（也支持直接发 <code>/new ${escapeHtml(agent)} ~/目录 首条任务</code>）：`,
       reply_markup: { inline_keyboard: options },
     });
   }
 
-  async executeNewConversation(chatId, threadId, { agent, folder, spaceId }) {
+  async executeNewConversation(chatId, threadId, { agent, folder, spaceId, machine, task }) {
     try {
-      const res = await spawnNewConversation({ agent, folder, spaceId });
+      const res = await spawnNewConversation({ agent, folder, spaceId, machine, task });
       await this.tg.call("sendMessage", {
         chat_id: chatId,
         ...(threadId ? { message_thread_id: threadId } : {}),
         parse_mode: "HTML",
-        text: `✅ Started <b>${escapeHtml(agent)}</b> via <b>${escapeHtml(res.via)}</b>\nDir: <code>${escapeHtml(res.folder)}</code>\nSyncing topic…`,
+        disable_notification: true,
+        text: `✅ 已通过 <b>${escapeHtml(res.via)}</b> 启动 <b>${escapeHtml(agent)}</b>${machine ? ` (${escapeHtml(machine)})` : ""}\n目录: <code>${escapeHtml(res.folder)}</code>${task ? `\n首条任务: ${escapeHtml(task)}` : ""}\n正在自动同步话题…`,
       });
       setTimeout(() => this.reconcileWithHerdr(false), 1200);
     } catch (err) {
       await this.tg.call("sendMessage", {
         chat_id: chatId,
         ...(threadId ? { message_thread_id: threadId } : {}),
-        text: `⚠️ Failed to start session: ${err.message}`,
+        text: `⚠️ 新建对话失败: ${err.message}`,
       });
+    }
+  }
+
+  async sendDesktopShot(chatId, threadId, focusAddr = null) {
+    const shotPath = join(tmpdir(), `herdr-shot-${Date.now()}.png`);
+    try {
+      if (focusAddr) await focusInHerdrApp(focusAddr).catch(() => {});
+      await captureHerdrShot(shotPath);
+      await this.tg.sendMultipart(
+        "sendPhoto",
+        {
+          chat_id: chatId,
+          ...(threadId ? { message_thread_id: threadId } : {}),
+          disable_notification: "true",
+          caption: focusAddr ? `📸 Herdr 桌面画面 (${focusAddr})` : "📸 Herdr 桌面实时画面",
+        },
+        "photo",
+        shotPath,
+        "herdr.png",
+        "image/png"
+      );
+    } catch (err) {
+      await this.tg.call("sendMessage", {
+        chat_id: chatId,
+        ...(threadId ? { message_thread_id: threadId } : {}),
+        text: `⚠️ 截屏失败: ${err.message}`,
+      }).catch(() => {});
+    } finally {
+      try { unlinkSync(shotPath); } catch {}
     }
   }
 
@@ -528,6 +567,20 @@ export class HerdrTelegramBridge {
             action: "typing",
           }, 8000).catch(() => {});
         }
+      } else if (data.startsWith("interrupt:")) {
+        const addr = data.slice(10);
+        await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: `正在中断 ${addr}…` });
+        await hcInterrupt(addr);
+        const found = this.findTopicByAddress(addr);
+        if (found) this.scheduleScreenPush(found.key, `⛔ 已中断 ${addr}`, 1200, true);
+      } else if (data.startsWith("focus:")) {
+        const addr = data.slice(6);
+        await focusInHerdrApp(addr);
+        await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: `桌面已切换到 ${addr}` });
+      } else if (data.startsWith("shot:")) {
+        const addr = data.slice(5) || null;
+        await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: "截屏中…" });
+        await this.sendDesktopShot(chatId, cb.message?.message_thread_id, addr);
       } else if (data.startsWith("key:")) {
         const [, addr, keyName] = data.split(":");
         await hcKeys(addr, [keyName]);
@@ -710,16 +763,33 @@ export class HerdrTelegramBridge {
       const defaultAgent = installed[0] || "agy";
       const tokens = argStr.split(/\s+/);
       const first = tokens[0];
-      const looksLikePath = first.startsWith("~") || first.startsWith("/") || first.startsWith(".") || /^[A-Za-z]:[\\/]/.test(first);
+      const looksLikePath = (s) => s.startsWith("~") || s.startsWith("/") || s.startsWith(".") || /^[A-Za-z]:[\\/]/.test(s);
       let agent = defaultAgent;
       let folder = homedir();
-      if (looksLikePath) {
-        folder = argStr;
+      let task = "";
+      if (looksLikePath(first)) {
+        folder = first;
+        if (tokens.length > 1) task = argStr.slice(first.length).trim();
       } else {
         agent = first;
-        if (tokens.length > 1) folder = argStr.slice(first.length).trim();
+        if (tokens.length > 1) {
+          const second = tokens[1];
+          const restAfterFirst = argStr.slice(first.length).trim();
+          if (looksLikePath(second)) {
+            folder = second;
+            task = restAfterFirst.slice(second.length).trim();
+          } else {
+            task = restAfterFirst;
+          }
+        }
       }
-      await this.executeNewConversation(chatId, threadId, { agent, folder, spaceId: null });
+      await this.executeNewConversation(chatId, threadId, { agent, folder, spaceId: null, machine: null, task });
+      return;
+    }
+
+    if (text === "/shot" || text.startsWith("/shot@")) {
+      const topicMatch = threadId ? this.findTopicByThread(threadId) : null;
+      await this.sendDesktopShot(chatId, threadId, topicMatch?.info.address ?? null);
       return;
     }
 
@@ -803,16 +873,109 @@ export class HerdrTelegramBridge {
       return;
     }
 
+    if (text === "/stop" || text.startsWith("/stop@")) {
+      await hcInterrupt(addr);
+      await this.tg.call("setMessageReaction", {
+        chat_id: chatId,
+        message_id: msg.message_id,
+        reaction: [{ type: "emoji", emoji: "🛑" }],
+      }, 8000).catch(() => {});
+      this.scheduleScreenPush(key, `⛔ 已中断 ${addr}`, 1200, true);
+      return;
+    }
+
+    if (text === "/focus" || text.startsWith("/focus@")) {
+      try {
+        await focusInHerdrApp(addr);
+        await this.tg.call("setMessageReaction", {
+          chat_id: chatId,
+          message_id: msg.message_id,
+          reaction: [{ type: "emoji", emoji: "👌" }],
+        }, 8000).catch(() => {});
+      } catch (err) {
+        await this.tg.call("sendMessage", {
+          chat_id: chatId,
+          message_thread_id: threadId,
+          text: `⚠️ 聚焦失败: ${err.message}`,
+        });
+      }
+      return;
+    }
+
+    if (text.startsWith("/file ")) {
+      const parts = text.slice(6).trim().split(/\s+/).filter(Boolean);
+      const filePath = parts[0];
+      const offset = parts[1] ? Number(parts[1]) : undefined;
+      const limit = parts[2] ? Number(parts[2]) : undefined;
+      if (!filePath) return;
+      const t = this.terminals.get(key);
+      const cwd = t?.foreground?.cwd || t?.cwd || undefined;
+      const on = extractMachine(addr);
+      try {
+        const content = await hcFileRead(filePath, { cwd, on, offset, limit });
+        if (content.length <= 3500) {
+          await this.tg.call("sendMessage", {
+            chat_id: chatId,
+            message_thread_id: threadId,
+            parse_mode: "HTML",
+            disable_notification: true,
+            text: `<b>📄 ${escapeHtml(filePath)}</b>\n<pre>${escapeHtml(content || "(empty)")}</pre>`,
+          });
+        } else {
+          await this.tg.sendMultipart(
+            "sendDocument",
+            {
+              chat_id: chatId,
+              message_thread_id: threadId,
+              disable_notification: "true",
+              caption: `📄 ${filePath} (${content.length} chars)`,
+            },
+            "document",
+            Buffer.from(content, "utf8"),
+            basename(filePath) || "file.txt",
+            "text/plain"
+          );
+        }
+      } catch (err) {
+        await this.tg.call("sendMessage", {
+          chat_id: chatId,
+          message_thread_id: threadId,
+          text: `⚠️ 读取文件失败: ${err.message}`,
+        });
+      }
+      return;
+    }
+
     if (text === "/status" || text.startsWith("/status@")) {
       const t = this.terminals.get(key);
       const st = t ? getStatusState(t) : "unknown";
       const cwd = t?.foreground?.cwd || t?.cwd || "";
+      const spaces = await listHerdrSpaces();
+      let subLines = "";
+      for (const sp of spaces) {
+        for (const tab of sp.tabs || []) {
+          for (const term of tab.terminals || []) {
+            if (term.terminal === addr && Array.isArray(term.sub_agents) && term.sub_agents.length > 0) {
+              subLines = "\n子代理: " + term.sub_agents.map((s) => `${s.terminal || s.id}(${s.status || "live"})`).join(", ");
+            }
+          }
+        }
+      }
       await this.tg.call("sendMessage", {
         chat_id: chatId,
         message_thread_id: threadId,
         parse_mode: "HTML",
-        text: `<b>${escapeHtml(addr)}</b> · ${escapeHtml(st)}\nCWD: <code>${escapeHtml(cwd)}</code>`,
-        reply_markup: terminalKeyboard(addr),
+        disable_notification: true,
+        text: `<b>${escapeHtml(addr)}</b> · ${escapeHtml(st)}\n目录: <code>${escapeHtml(cwd)}</code>${escapeHtml(subLines)}`,
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: "🖥 桌面聚焦", callback_data: `focus:${addr}` },
+              { text: "📸 桌面截图", callback_data: `shot:${addr}` },
+              { text: "📄 刷新屏幕", callback_data: `read:${addr}` },
+            ],
+          ],
+        },
       });
       return;
     }
@@ -831,8 +994,13 @@ export class HerdrTelegramBridge {
           fileName = msg.document.file_name || "file";
         }
         const savedPath = await this.tg.downloadFile(fileId, uploadDir, fileName);
+        let deliveredPath = savedPath;
+        try {
+          deliveredPath = await hcPut(addr, savedPath);
+          try { unlinkSync(savedPath); } catch {}
+        } catch {}
         const caption = (msg.caption || "").trim();
-        outbound = caption ? `${caption}\n${savedPath}` : savedPath;
+        outbound = caption ? `${caption}\n${deliveredPath}` : deliveredPath;
       }
 
       info.awaitingReply = true;
@@ -895,14 +1063,17 @@ export class HerdrTelegramBridge {
     console.log(`[herdr-tg] Connected as @${this.botInfo.username} (id=${this.botInfo.id})`);
     await this.tg.call("setMyCommands", {
       commands: [
-        { command: "new", description: "Start a new Herdr session (default Home, optional dir)" },
-        { command: "notify", description: "Notification mode: auto | on | off" },
-        { command: "ls", description: "List live Herdr terminals" },
-        { command: "sync", description: "Force 1:1 sync with Herdr" },
-        { command: "read", description: "Read latest screen in a session topic" },
-        { command: "status", description: "Show terminal status in a topic" },
-        { command: "close", description: "Kill terminal and delete its topic" },
-        { command: "id", description: "Print current chat & user IDs" },
+        { command: "new", description: "新建对话（默认Home，支持指定目录与首条任务）" },
+        { command: "ls", description: "控制台：全部终端、新建对话与通知模式" },
+        { command: "notify", description: "通知模式：auto(仅手机响) / on / off" },
+        { command: "shot", description: "截取当前 Herdr 桌面高清画面" },
+        { command: "read", description: "话题内：刷新最新屏幕" },
+        { command: "file", description: "话题内：读取文件（短文直出，长文发附件）" },
+        { command: "stop", description: "话题内：智能中断当前 Agent (hc interrupt)" },
+        { command: "focus", description: "话题内：在电脑 Herdr 中聚焦此对话" },
+        { command: "status", description: "话题内：状态、子代理与桌面联动" },
+        { command: "close", description: "话题内：结束终端并删除话题" },
+        { command: "sync", description: "强制按 Herdr 1:1 同步话题" },
       ],
     }).catch(() => {});
 

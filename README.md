@@ -48,14 +48,18 @@ herdr-tg service start
 | :--- | :--- | :--- |
 | `/bind` | Group (setup) | Auto-bind private Forum group & lock to your Telegram User ID |
 | `/new` | Group | Interactive picker to start an agent (default Home dir or any Space) |
-| `/new <agent> [dir]` | Group | Start `<agent>` directly in Home or `[dir]` (supports `~`) |
-| `/ls` | Group | List all live Herdr terminals (with buttons to bind plain shells) |
+| `/new <agent> [dir] [task]` | Group | Start `<agent>` in Home or `[dir]` (supports `~`) with optional first `task` |
+| `/ls` | Group | Control panel: live terminals, one-tap `/new`, and notify mode switcher |
+| `/shot` | Group / Topic | Capture & send a live screenshot of the `herdr-app` window (`herdr-app shot`) |
 | `/sync` | Group | Force an immediate 1:1 reconciliation with Herdr |
 | `/notify [auto\|on\|off]` | Group | `auto`: ring only for phone-initiated prompts; `on`: ring for all; `off`: silent |
-| *(plain text)* | Session topic | Send text directly to that terminal (`hc send --force`) |
+| *(plain text / photo / file)* | Session topic | Send text or deliver photo/file via `hc put` (works on remote SSH machines too) |
 | `/read` | Session topic | Pull latest cleaned screen output |
+| `/file <path> [offset] [limit]` | Session topic | Read a file via `hc file read` (inline for short files, document attachment for long ones) |
+| `/stop` | Session topic | Agent-aware interrupt via `hc interrupt` |
+| `/focus` | Session topic | Focus this terminal inside desktop `herdr-app` (`agent.focus`) |
 | `/keys <k...>` | Session topic | Send named keys (`enter`, `esc`, `up`, `ctrl+c`, …) |
-| `/status` | Session topic | Show terminal status & working directory |
+| `/status` | Session topic | Show status, cwd, sub-agents, and desktop focus/screenshot buttons |
 | `/close` | Session topic | Kill the Herdr terminal and delete its topic (with confirmation) |
 
 ## Configuration

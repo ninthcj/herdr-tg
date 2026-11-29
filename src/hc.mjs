@@ -116,6 +116,58 @@ export async function hcKill(address) {
   return res.stdout;
 }
 
+export async function hcInterrupt(address) {
+  const res = await execCmd("hc", ["interrupt", address, "--json"], { timeoutMs: 15000 });
+  if (res.code !== 0) throw new Error(res.stderr.trim() || `hc interrupt ${address} failed`);
+  try {
+    return JSON.parse(res.stdout || "{}");
+  } catch {
+    return { raw: res.stdout.trim() };
+  }
+}
+
+export async function hcPut(address, localFile) {
+  const res = await execCmd("hc", ["put", address, localFile, "--json"], { timeoutMs: 20000 });
+  if (res.code !== 0) throw new Error(res.stderr.trim() || `hc put ${address} failed`);
+  try {
+    const parsed = JSON.parse(res.stdout || "{}");
+    return parsed.path || parsed.dest || res.stdout.trim();
+  } catch {
+    return res.stdout.trim();
+  }
+}
+
+export async function hcFileRead(filePath, { cwd, on, offset, limit } = {}) {
+  const args = ["file", "read", filePath];
+  if (cwd) args.push("--cwd", cwd);
+  if (on) args.push("--on", on);
+  if (offset) args.push("--offset", String(offset));
+  if (limit) args.push("--limit", String(limit));
+  const res = await execCmd("hc", args, { timeoutMs: 15000 });
+  if (res.code !== 0) throw new Error(res.stderr.trim() || `hc file read failed`);
+  return res.stdout;
+}
+
+export async function focusInHerdrApp(address) {
+  const bin = which("herdr-app");
+  if (!bin) throw new Error("herdr-app not found in PATH");
+  const res = await execCmd(bin, ["do", "agent.focus", JSON.stringify({ terminal: address })], { timeoutMs: 8000 });
+  if (res.code !== 0) throw new Error(res.stderr.trim() || "herdr-app agent.focus failed");
+  return true;
+}
+
+export async function captureHerdrShot(outPath) {
+  const bin = which("herdr-app");
+  if (!bin) throw new Error("herdr-app not found in PATH");
+  const res = await execCmd(bin, ["shot", outPath], { timeoutMs: 12000 });
+  if (res.code !== 0) throw new Error(res.stderr.trim() || "herdr-app shot failed");
+  return outPath;
+}
+
+export function extractMachine(address) {
+  return address && address.includes("/") ? address.split("/")[0] : null;
+}
+
 export function spawnHcEvents() {
   return spawn("hc", ["events", "--json"], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -136,9 +188,10 @@ export async function listHerdrSpaces() {
   }
 }
 
-export async function spawnNewConversation({ agent, folder, spaceId }) {
-  const targetDir = expandUserPath(folder);
-  if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
+export async function spawnNewConversation({ agent, folder, spaceId, machine, task }) {
+  const isRemote = Boolean(machine);
+  const targetDir = isRemote ? folder : expandUserPath(folder);
+  if (!isRemote && (!existsSync(targetDir) || !statSync(targetDir).isDirectory())) {
     throw new Error(`Directory does not exist: ${targetDir}`);
   }
   const tabName = basename(targetDir) || agent;
@@ -152,6 +205,7 @@ export async function spawnNewConversation({ agent, folder, spaceId }) {
       focus: false,
       ...(spaceId ? { space: spaceId } : {}),
       ...(argv ? { argv } : {}),
+      ...(task ? { task } : {}),
     };
     try {
       const appRes = await execCmd(appBin, ["do", "tab.new", JSON.stringify(payload)], { timeoutMs: 10000 });
@@ -169,7 +223,11 @@ export async function spawnNewConversation({ agent, folder, spaceId }) {
   const cmd = agent === "shell"
     ? (process.env.SHELL || (process.platform === "win32" ? "pwsh" : "sh"))
     : agent;
-  const res = await execCmd("hc", ["run", "--bg", cmd], { cwd: targetDir, timeoutMs: 15000 });
+  const hcArgs = ["run", "--bg"];
+  if (isRemote) hcArgs.push("--on", machine);
+  hcArgs.push(cmd);
+  if (task) hcArgs.push(task);
+  const res = await execCmd("hc", hcArgs, { cwd: isRemote ? undefined : targetDir, timeoutMs: 15000 });
   if (res.code !== 0) {
     throw new Error(res.stderr.trim() || `Failed to start ${agent}`);
   }
