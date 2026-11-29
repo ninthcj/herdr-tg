@@ -22,6 +22,8 @@ export function getPaths() {
     configDir,
     configPath: join(configDir, "config.json"),
     statePath: join(configDir, "state.json"),
+    pidPath: join(configDir, "herdr-tg.pid"),
+    logPath: join(configDir, "herdr-tg.log"),
   };
 }
 

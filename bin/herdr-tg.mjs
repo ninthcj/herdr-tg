@@ -1,14 +1,67 @@
 #!/usr/bin/env node
-import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { HerdrTelegramBridge } from "../src/bridge.mjs";
-import { defaultConfig, getPaths, readJson, writeJson } from "../src/config.mjs";
+import { defaultConfig, ensureDir, getPaths, readJson, writeJson } from "../src/config.mjs";
 import { hcFullLiveSnapshot } from "../src/hc.mjs";
 import { handleServiceCommand } from "../src/service.mjs";
 import { TgClient } from "../src/telegram.mjs";
 
 const BIN_FILE = fileURLToPath(import.meta.url);
 const paths = getPaths();
+
+function readLivePid() {
+  if (!existsSync(paths.pidPath)) return null;
+  const pid = Number(readFileSync(paths.pidPath, "utf8").trim());
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    process.kill(pid, 0);
+    return pid;
+  } catch {
+    try { unlinkSync(paths.pidPath); } catch {}
+    return null;
+  }
+}
+
+function cmdStartBg() {
+  const existing = readLivePid();
+  if (existing) {
+    console.log(JSON.stringify({ running: true, pid: existing, alreadyRunning: true }));
+    return;
+  }
+  if (!existsSync(paths.configPath)) {
+    console.error(`Config not found: ${paths.configPath}`);
+    process.exit(1);
+  }
+  ensureDir(paths.configDir);
+  const outFd = openSync(paths.logPath, "a");
+  const child = spawn(process.execPath, [BIN_FILE, "run"], {
+    detached: true,
+    stdio: ["ignore", outFd, outFd],
+    windowsHide: true,
+  });
+  child.unref();
+  try { closeSync(outFd); } catch {}
+  writeFileSync(paths.pidPath, `${child.pid}\n`, "utf8");
+  console.log(JSON.stringify({ running: true, pid: child.pid, started: true }));
+}
+
+function cmdStopBg() {
+  const pid = readLivePid();
+  if (!pid) {
+    console.log(JSON.stringify({ running: false, stopped: false }));
+    return;
+  }
+  try { process.kill(pid, "SIGTERM"); } catch {}
+  try { unlinkSync(paths.pidPath); } catch {}
+  console.log(JSON.stringify({ running: false, pid, stopped: true }));
+}
+
+function cmdStatusBg() {
+  const pid = readLivePid();
+  console.log(JSON.stringify({ running: Boolean(pid), pid }));
+}
 
 function cmdInit() {
   if (existsSync(paths.configPath)) {
@@ -78,11 +131,16 @@ Usage:
   herdr-tg init                 Create config.json template (${paths.configPath})
   herdr-tg check                Verify hc, Telegram Bot token, and Forum Topics permissions
   herdr-tg [run]                Start bridge in foreground
-  herdr-tg service <action>     Manage background service (install|start|stop|restart|enable|disable|status|logs)`);
+  herdr-tg start-bg|stop-bg|status-bg
+                                Lightweight cross-platform background control (used by herdr-app mod)
+  herdr-tg service <action>     Optional OS service (install|start|stop|restart|enable|disable|status|logs)`);
     return;
   }
   if (cmd === "init") return cmdInit();
   if (cmd === "check") return await cmdCheck();
+  if (cmd === "start-bg") return cmdStartBg();
+  if (cmd === "stop-bg") return cmdStopBg();
+  if (cmd === "status-bg") return cmdStatusBg();
   if (cmd === "service") return handleServiceCommand(arg, BIN_FILE);
   if (!cmd || cmd === "run") {
     if (!existsSync(paths.configPath)) {
@@ -94,9 +152,19 @@ Usage:
       console.error(`Please set botToken in ${paths.configPath} first.`);
       process.exit(1);
     }
+    ensureDir(paths.configDir);
+    writeFileSync(paths.pidPath, `${process.pid}\n`, "utf8");
+    const cleanupPid = () => {
+      try {
+        if (existsSync(paths.pidPath) && Number(readFileSync(paths.pidPath, "utf8").trim()) === process.pid) {
+          unlinkSync(paths.pidPath);
+        }
+      } catch {}
+    };
     const bridge = new HerdrTelegramBridge(cfg, paths);
-    process.on("SIGINT", () => { bridge.running = false; process.exit(0); });
-    process.on("SIGTERM", () => { bridge.running = false; process.exit(0); });
+    process.on("SIGINT", () => { bridge.running = false; cleanupPid(); process.exit(0); });
+    process.on("SIGTERM", () => { bridge.running = false; cleanupPid(); process.exit(0); });
+    process.on("exit", cleanupPid);
     await bridge.start();
     return;
   }

@@ -34,13 +34,25 @@ Requires `hc` (`herdr-core`) in `PATH` and Node.js ≥ 20 (or Bun).
 3. Create a **private Telegram group**, enable **Topics** in Group Settings, and promote your bot to **Administrator** with **Manage Topics** enabled.
 4. Start the bridge (`herdr-tg`) and send `/bind` in your group — it locks `chatId` and `allowedUserId` automatically and starts syncing live Herdr sessions immediately.
 
-### 3. Run in the Background (Linux / macOS)
+### 3. Choose How to Run It (No Forced Auto-Start)
 
-```bash
-herdr-tg check
-herdr-tg service install
-herdr-tg service start
-```
+`herdr-tg` does **not** install any OS auto-start by default. Pick whichever fits your workflow:
+
+- **Option A — Run standalone with `herdr-core` (`hc`) only** *(works without `herdr-app`)*:
+  ```bash
+  herdr-tg            # foreground
+  # or lightweight cross-platform background control:
+  herdr-tg start-bg   # start in background (single-instance PID lock)
+  herdr-tg stop-bg    # stop
+  ```
+- **Option B — Lifecycle-coupled `herdr-app` Mod** *(auto-starts with `herdr-app`, stops when `herdr-app` quits, zero OS service needed)*:
+  Copy `herdr-app-mod/` to `~/.config/herdr-app/mods/herdr-tg` and place `"mod": "herdr-tg"` in your personal layout's status bar. Click the `● TG` indicator anytime to toggle on/off.
+- **Option C — Optional OS Service (Linux `systemd` / macOS `launchd`)**:
+  ```bash
+  herdr-tg check
+  herdr-tg service install
+  herdr-tg service start
+  ```
 
 ## Telegram Commands
 

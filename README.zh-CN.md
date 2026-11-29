@@ -34,13 +34,23 @@ npm link   # 或直接用 `node bin/herdr-tg.mjs` / `bun bin/herdr-tg.mjs` 运�
 3. 创建一个只有你和 Bot 的**私密群**，在群设置中开启 **Topics（话题）**，将 Bot 设为**管理员**并打开 **管理话题（Manage Topics）** 权限。
 4. 运行 `herdr-tg`，在群里发送 `/bind` —— 自动锁定你的 `chatId` 与 `allowedUserId` 并立即开始同步当前 Herdr 对话。
 
-### 3. 后台服务（Linux / macOS）
+### 3. 运行方式（默认不装系统自启动，按需三选一）
 
-```bash
-herdr-tg check
-herdr-tg service install
-herdr-tg service start
-```
+- **方式 A — 纯 `herdr-core`（`hc`）独立运行** *（完全不依赖 `herdr-app`，适合不用桌面壳或无头服务器）*：
+  ```bash
+  herdr-tg            # 前台运行
+  # 或跨平台轻量后台启停（带 PID 防多开锁）：
+  herdr-tg start-bg
+  herdr-tg stop-bg
+  ```
+- **方式 B — 作为 `herdr-app` 插件随 App 自动启停** *（零 systemd / launchd，三端统一）*：
+  把仓库中的 `herdr-app-mod/` 复制到 `~/.config/herdr-app/mods/herdr-tg`，并在个人 layout 状态栏挂上 `"mod": "herdr-tg"`。打开 `herdr-app` 自动上线，关闭自动退出，点击状态栏 `● TG` 可随时手动开关。
+- **方式 C — 可选系统服务口子（Linux `systemd` / macOS `launchd`）**：
+  ```bash
+  herdr-tg check
+  herdr-tg service install
+  herdr-tg service start
+  ```
 
 ## 常用命令
 
