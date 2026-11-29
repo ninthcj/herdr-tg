@@ -29,11 +29,9 @@ const STATUS_ICON = {
 };
 
 function formatTopicName(t) {
-  const st = getStatusState(t);
-  const icon = STATUS_ICON[st] || "⚪";
   const where = t.labels?.where || t.where || (t.cwd ? basename(t.cwd) : t.address);
   const app = getAgentApp(t);
-  return `${icon} ${where} · ${app} [${t.address}]`.slice(0, 120);
+  return `${where} · ${app} [${t.address}]`.slice(0, 120);
 }
 
 function terminalKeyboard(address) {
