@@ -1,0 +1,63 @@
+# herdr-tg
+
+[English](README.md)
+
+零外部依赖、跨平台的 [`herdr-core`](https://herdr.dev)（`hc`）与 `herdr-app` **Telegram 话题群（Forum Topics）桥接工具**。
+
+无需暴露公网端口、无需云端中继，在手机 Telegram 里以 **1 个 Herdr 终端 = 1 个独立话题** 的方式随时查看并指挥多路并行 AI Coding Agent（`agy`、`omp`、`pi`、`claude`、`codex`、`gemini` 或普通 shell）。
+
+## 核心特性
+
+- **公网零暴露，酒店 Wi-Fi / 严格 NAT 必通**：纯出站长轮询 Telegram Bot API，无需配路由器、SSH 端口转发或 VPN。
+- **与 Herdr 1:1 严格同步，不串台、不留僵尸话题**：按 `address:created_ms` 唯一标识每个终端实例；Herdr 里关闭或替换对话后，自动清理对应 Telegram 话题。
+- **只推增量正文，永不粗暴截断**：自动剥离 ANSI 转义码与底部 TUI 输入框/计时器状态栏，基于末尾锚点只推送本轮新增内容；长回复按行自动拆成多条完整发送。
+- **不打扰的智能通知（`/notify auto`）**：电脑端发起的对话默认**无声静默同步**（`disable_notification: true`）；仅手机端主动发起的提问收到回复时响铃，出门时可用 `/notify on` 一键开启全量提醒。
+- **手机端直接新建与关闭对话**：`/new` 直接在 `herdr-app` 中新开 Tab（默认 Home 目录，支持指定任意目录），无 GUI 窗口时自动回退 `hc run --bg`。
+- **零运行期依赖**：原生支持 **Node.js ≥ 20** 与 **Bun**，兼容 Linux / macOS / Windows。
+
+## 快速开始
+
+### 1. 安装
+
+```bash
+git clone https://github.com/ninthcj/herdr-tg.git
+cd herdr-tg
+npm link   # 或直接用 `node bin/herdr-tg.mjs` / `bun bin/herdr-tg.mjs` 运行
+```
+
+前置要求：`PATH` 中有 `hc`（`herdr-core`），以及 Node.js ≥ 20 或 Bun。
+
+### 2. 创建 Bot 与私密话题群
+
+1. 在 Telegram 找 [@BotFather](https://t.me/BotFather) 创建 Bot 获取 `botToken`。
+2. 运行 `herdr-tg init` 生成 `~/.config/herdr-tg/config.json`（`0600` 权限），填入 `botToken`。
+3. 创建一个只有你和 Bot 的**私密群**，在群设置中开启 **Topics（话题）**，将 Bot 设为**管理员**并打开 **管理话题（Manage Topics）** 权限。
+4. 运行 `herdr-tg`，在群里发送 `/bind` —— 自动锁定你的 `chatId` 与 `allowedUserId` 并立即开始同步当前 Herdr 对话。
+
+### 3. 后台服务（Linux / macOS）
+
+```bash
+herdr-tg check
+herdr-tg service install
+herdr-tg service start
+```
+
+## 常用命令
+
+| 命令 | 作用域 | 说明 |
+| :--- | :--- | :--- |
+| `/bind` | 群内（首次） | 一键绑定私密话题群并锁定仅响应本人 |
+| `/new` | 群内 | 按钮选择 Agent 与启动目录（默认 Home 或现有 Space） |
+| `/new <agent> [目录]` | 群内 | 直接在 Home 或指定目录启动对话（支持 `~`） |
+| `/ls` | 群内 | 列出当前全部 Herdr 终端（可一键为普通 shell 建话题） |
+| `/sync` | 群内 | 立即按 Herdr 当前状态做 1:1 同步 |
+| `/notify [auto\|on\|off]` | 群内 | `auto` 仅手机发起响铃（默认）；`on` 全量响铃；`off` 全静音 |
+| *（直接发文字）* | 对话话题内 | 直接发送给对应终端（`hc send --force`） |
+| `/read` | 对话话题内 | 主动拉取当前最新清洗后屏幕 |
+| `/keys <按键...>` | 对话话题内 | 发送按键（如 `/keys up enter`、`esc`、`ctrl+c`） |
+| `/status` | 对话话题内 | 查看终端状态与工作目录 |
+| `/close` | 对话话题内 | 确认后关闭终端并同步删除话题 |
+
+## 开源协议
+
+[MIT](LICENSE)

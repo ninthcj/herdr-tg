@@ -1,0 +1,33 @@
+{
+  "name": "herdr-tg",
+  "version": "0.1.0",
+  "description": "Zero-dependency Telegram Forum Topics bridge for herdr-core (hc) and herdr-app — 1 live terminal per topic, 1:1 auto-sync, delta updates, and cross-platform /new & /close.",
+  "type": "module",
+  "license": "MIT",
+  "author": "ninthcj",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ninthcj/herdr-tg.git"
+  },
+  "bin": {
+    "herdr-tg": "bin/herdr-tg.mjs",
+    "hc-tg": "bin/herdr-tg.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node bin/herdr-tg.mjs run"
+  },
+  "keywords": [
+    "herdr",
+    "herdr-core",
+    "herdr-app",
+    "telegram",
+    "bot",
+    "coding-agent",
+    "terminal",
+    "remote"
+  ]
+}
