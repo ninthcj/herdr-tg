@@ -1,8 +1,13 @@
+import { writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { ensureDir } from "./config.mjs";
+
 export class TgClient {
   constructor(token, proxy) {
     this.token = token;
     this.proxy = proxy || undefined;
     this.base = `https://api.telegram.org/bot${token}`;
+    this.fileBase = `https://api.telegram.org/file/bot${token}`;
   }
 
   async call(method, body = {}, timeoutMs = 45000) {
@@ -30,5 +35,24 @@ export class TgClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async downloadFile(fileId, destDir, preferredName) {
+    const fileInfo = await this.call("getFile", { file_id: fileId }, 15000);
+    if (!fileInfo?.file_path) throw new Error("Telegram getFile returned no file_path");
+    const url = `${this.fileBase}/${fileInfo.file_path}`;
+    const opts = {};
+    if (this.proxy && typeof globalThis.Bun !== "undefined") {
+      opts.proxy = this.proxy;
+    }
+    const resp = await fetch(url, opts);
+    if (!resp.ok) throw new Error(`Download failed (${resp.status})`);
+    const buf = Buffer.from(await resp.arrayBuffer());
+    ensureDir(destDir);
+    const rawName = preferredName || basename(fileInfo.file_path) || `file-${Date.now()}`;
+    const safeName = `${Date.now()}-${rawName.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    const outPath = join(destDir, safeName);
+    writeFileSync(outPath, buf);
+    return outPath;
   }
 }

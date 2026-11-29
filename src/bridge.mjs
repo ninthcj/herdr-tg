@@ -1,5 +1,5 @@
-import { homedir } from "node:os";
-import { basename } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expandUserPath, readJson, writeJson } from "./config.mjs";
 import { cleanTerminalLines, escapeHtml, extractDeltaLines, hashText, splitForTelegram } from "./format.mjs";
@@ -34,17 +34,27 @@ function formatTopicName(t) {
   return `${where} · ${app} [${t.address}]`.slice(0, 120);
 }
 
-function terminalKeyboard(address) {
-  return {
-    inline_keyboard: [
-      [
-        { text: "📄 Refresh", callback_data: `read:${address}` },
-        { text: "⏎ Enter", callback_data: `key:${address}:enter` },
-        { text: "⎋ Esc", callback_data: `key:${address}:esc` },
-        { text: "⛔ Ctrl+C", callback_data: `key:${address}:ctrl+c` },
+function terminalKeyboard(address, status = "idle") {
+  const row1 = [
+    { text: "📄 刷新", callback_data: `read:${address}` },
+    { text: "⏎ 回车", callback_data: `key:${address}:enter` },
+    { text: "⎋ Esc", callback_data: `key:${address}:esc` },
+    { text: "⛔ 中断", callback_data: `key:${address}:ctrl+c` },
+  ];
+  if (status === "blocked") {
+    return {
+      inline_keyboard: [
+        [
+          { text: "👍 继续", callback_data: `send:${address}:继续` },
+          { text: "1", callback_data: `send:${address}:1` },
+          { text: "2", callback_data: `send:${address}:2` },
+          { text: "y", callback_data: `send:${address}:y` },
+        ],
+        row1,
       ],
-    ],
-  };
+    };
+  }
+  return { inline_keyboard: [row1] };
 }
 
 export class HerdrTelegramBridge {
@@ -241,8 +251,8 @@ export class HerdrTelegramBridge {
         if (becameAttention) {
           const label =
             st === "blocked"
-              ? `🔴 ${t.address} waiting for input`
-              : `✅ ${t.address} finished turn`;
+              ? `🔴 ${t.address} 等待确认`
+              : `✅ ${t.address} 已完成`;
           const notifyMode = this.config.notifyMode || "auto";
           const silent =
             notifyMode === "off"
@@ -251,7 +261,7 @@ export class HerdrTelegramBridge {
                 ? false
                 : !waitingForPhoneReply;
           console.log(`[herdr-tg] push ${t.address} st=${st} fromPhone=${waitingForPhoneReply} mode=${notifyMode} silent=${silent}`);
-          this.scheduleScreenPush(key, label, 1500, silent);
+          this.scheduleScreenPush(key, label, 1500, silent, st);
         }
       }
     } catch (err) {
@@ -265,20 +275,22 @@ export class HerdrTelegramBridge {
     }
   }
 
-  scheduleScreenPush(key, reason, delayMs = 1500, silent = false) {
+  scheduleScreenPush(key, reason, delayMs = 1500, silent = false, status = "idle") {
     if (this.pushTimers.has(key)) clearTimeout(this.pushTimers.get(key));
     const timer = setTimeout(async () => {
       this.pushTimers.delete(key);
-      await this.pushScreen(key, reason, false, silent);
+      await this.pushScreen(key, reason, false, silent, status);
     }, delayMs);
     this.pushTimers.set(key, timer);
   }
 
-  async pushScreen(key, reason, force = false, silent = false) {
+  async pushScreen(key, reason, force = false, silent = false, status = "idle") {
     if (this.setupMode) return;
     const info = this.state.topics[key];
     if (!info) return;
     const addr = info.address;
+    const liveTerm = this.terminals.get(key);
+    const effectiveStatus = liveTerm ? getStatusState(liveTerm) : status;
     try {
       const readLines = Math.max(this.config.readLines || 60, 60);
       const raw = await hcRead(addr, readLines);
@@ -303,8 +315,8 @@ export class HerdrTelegramBridge {
             chat_id: this.config.chatId,
             message_thread_id: info.threadId,
             disable_notification: Boolean(silent),
-            text: `${reason ? reason + "\n" : ""}(no new output)`,
-            reply_markup: terminalKeyboard(addr),
+            text: `${reason ? reason + "\n" : ""}(暂无新内容)`,
+            reply_markup: terminalKeyboard(addr, effectiveStatus),
           });
         }
         return;
@@ -329,7 +341,7 @@ export class HerdrTelegramBridge {
           parse_mode: "HTML",
           disable_notification: Boolean(silent),
           text: `${prefix}${escapeHtml(chunks[i])}`,
-          ...(isLast ? { reply_markup: terminalKeyboard(addr) } : {}),
+          ...(isLast ? { reply_markup: terminalKeyboard(addr, effectiveStatus) } : {}),
         });
       }
     } catch (err) {
@@ -338,7 +350,7 @@ export class HerdrTelegramBridge {
         await this.tg.call("sendMessage", {
           chat_id: this.config.chatId,
           message_thread_id: info.threadId,
-          text: `⚠️ Failed to read ${addr}: ${err.message}`,
+          text: `⚠️ 读取 ${addr} 失败: ${err.message}`,
         }).catch(() => {});
       }
     }
@@ -351,6 +363,19 @@ export class HerdrTelegramBridge {
     setInterval(() => {
       if (this.running && !this.setupMode) this.reconcileWithHerdr(false);
     }, 20000);
+    // Show native Telegram "typing..." indicator in topics where the user is waiting on a working agent.
+    setInterval(() => {
+      if (!this.running || this.setupMode) return;
+      for (const [key, info] of Object.entries(this.state.topics)) {
+        if (info?.awaitingReply && info.lastStatus === "working" && info.threadId) {
+          this.tg.call("sendChatAction", {
+            chat_id: this.config.chatId,
+            message_thread_id: info.threadId,
+            action: "typing",
+          }, 8000).catch(() => {});
+        }
+      }
+    }, 4500);
     this.startHcEventsLoop();
   }
 
@@ -482,14 +507,44 @@ export class HerdrTelegramBridge {
       if (data.startsWith("read:")) {
         const addr = data.slice(5);
         const found = this.findTopicByAddress(addr);
-        await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: `Reading ${addr}…` });
-        if (found) await this.pushScreen(found.key, `📄 ${addr} screen`, true, false);
+        await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: `读取 ${addr}…` });
+        if (found) await this.pushScreen(found.key, `📄 ${addr} 当前屏幕`, true, true);
+      } else if (data.startsWith("send:")) {
+        const rest = data.slice(5);
+        const idx = rest.indexOf(":");
+        const addr = rest.slice(0, idx);
+        const payload = rest.slice(idx + 1);
+        const found = this.findTopicByAddress(addr);
+        if (found) {
+          found.info.awaitingReply = true;
+          this.saveState();
+        }
+        await hcSend(addr, payload);
+        await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: `已发送「${payload}」→ ${addr}` });
+        if (found?.info.threadId) {
+          this.tg.call("sendChatAction", {
+            chat_id: this.config.chatId,
+            message_thread_id: found.info.threadId,
+            action: "typing",
+          }, 8000).catch(() => {});
+        }
       } else if (data.startsWith("key:")) {
         const [, addr, keyName] = data.split(":");
         await hcKeys(addr, [keyName]);
-        await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: `Sent ${keyName} → ${addr}` });
+        await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: `已发送 ${keyName} → ${addr}` });
         const found = this.findTopicByAddress(addr);
-        if (found) this.scheduleScreenPush(found.key, `⌨️ Sent ${keyName}`, 1200, false);
+        if (found) this.scheduleScreenPush(found.key, `⌨️ 已发送 ${keyName}`, 1200, true);
+      } else if (data.startsWith("notify:")) {
+        const mode = data.slice(7);
+        if (mode === "auto" || mode === "on" || mode === "off") {
+          this.config.notifyMode = mode;
+          this.saveConfig();
+          const label = mode === "auto" ? "仅手机发起响铃" : mode === "on" ? "全部响铃" : "全部静音";
+          await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: `已切换：${label}` });
+        }
+      } else if (data === "open_new") {
+        await this.tg.call("answerCallbackQuery", { callback_query_id: cb.id, text: "选择 Agent" });
+        await this.sendNewAgentPicker(chatId, cb.message?.message_thread_id);
       } else if (data.startsWith("bind:")) {
         const addr = data.slice(5);
         const live = await hcFullLiveSnapshot();
@@ -539,7 +594,8 @@ export class HerdrTelegramBridge {
     const chatId = msg.chat?.id;
     const threadId = msg.message_thread_id;
     const text = (msg.text || "").trim();
-    if (!text) return;
+    const hasAttachment = Boolean(msg.photo?.length || msg.document);
+    if (!text && !hasAttachment) return;
 
     if (this.setupMode && (text === "/bind" || text.startsWith("/bind@"))) {
       try {
@@ -626,12 +682,20 @@ export class HerdrTelegramBridge {
           buttons.push([{ text: `➕ Create topic for ${t.address}`, callback_data: `bind:${t.address}` }]);
         }
       }
+      const mode = this.config.notifyMode || "auto";
+      buttons.push([
+        { text: "➕ 新建对话", callback_data: "open_new" },
+        { text: mode === "auto" ? "🔔 仅手机响✓" : "🔔 仅手机响", callback_data: "notify:auto" },
+        { text: mode === "on" ? "🔊 全响✓" : "🔊 全响", callback_data: "notify:on" },
+        { text: mode === "off" ? "🔕 全静音✓" : "🔕 全静音", callback_data: "notify:off" },
+      ]);
       await this.tg.call("sendMessage", {
         chat_id: chatId,
         ...(threadId ? { message_thread_id: threadId } : {}),
         parse_mode: "HTML",
+        disable_notification: true,
         text: lines.join("\n"),
-        ...(buttons.length ? { reply_markup: { inline_keyboard: buttons } } : {}),
+        reply_markup: { inline_keyboard: buttons },
       });
       return;
     }
@@ -754,22 +818,44 @@ export class HerdrTelegramBridge {
     }
 
     try {
+      let outbound = text;
+      if (hasAttachment) {
+        const uploadDir = join(tmpdir(), "herdr-tg-uploads");
+        let fileId = null;
+        let fileName = null;
+        if (msg.photo?.length) {
+          fileId = msg.photo[msg.photo.length - 1].file_id;
+          fileName = "photo.jpg";
+        } else if (msg.document) {
+          fileId = msg.document.file_id;
+          fileName = msg.document.file_name || "file";
+        }
+        const savedPath = await this.tg.downloadFile(fileId, uploadDir, fileName);
+        const caption = (msg.caption || "").trim();
+        outbound = caption ? `${caption}\n${savedPath}` : savedPath;
+      }
+
       info.awaitingReply = true;
       this.saveState();
-      await hcSend(addr, text);
-      await this.tg.call("sendMessage", {
+      await hcSend(addr, outbound);
+      // React with 👀 instead of sending a noisy "Sent to t1" reply bubble.
+      await this.tg.call("setMessageReaction", {
+        chat_id: chatId,
+        message_id: msg.message_id,
+        reaction: [{ type: "emoji", emoji: "👀" }],
+      }, 8000).catch(() => {});
+      await this.tg.call("sendChatAction", {
         chat_id: chatId,
         message_thread_id: threadId,
-        disable_notification: true,
-        text: `✉️ Sent to ${addr}`,
-      });
+        action: "typing",
+      }, 8000).catch(() => {});
     } catch (err) {
       info.awaitingReply = false;
       this.saveState();
       await this.tg.call("sendMessage", {
         chat_id: chatId,
         message_thread_id: threadId,
-        text: `⚠️ Failed to send (${addr}): ${err.message}`,
+        text: `⚠️ 发送失败 (${addr}): ${err.message}`,
       });
     }
   }
