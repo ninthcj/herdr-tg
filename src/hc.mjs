@@ -7,7 +7,17 @@ export const PLAIN_SHELLS = new Set([
   "sh", "bash", "zsh", "fish", "nu", "dash", "ksh", "csh", "tcsh", "pwsh", "powershell", "cmd",
 ]);
 
-export const KNOWN_AGENTS = ["agy", "omp", "pi", "claude", "codex", "gemini"];
+export const KNOWN_AGENTS = ["agy", "omp", "pi", "claude", "codex", "gemini", "opencode", "dsh"];
+
+const AGENT_PROCESS_NAMES = new Set([
+  ...KNOWN_AGENTS,
+  "antigravity",
+  "claude-code",
+  "codex-cli",
+  "gemini-cli",
+  "aider",
+  "amp",
+]);
 
 export function which(cmd) {
   if (typeof globalThis.Bun?.which === "function") {
@@ -250,10 +260,12 @@ export function getAgentApp(t) {
 }
 
 export function isAgentTerminal(t) {
-  if (t.status !== null && t.status !== undefined) return true;
-  if (t.agent && !PLAIN_SHELLS.has(t.agent)) return true;
-  const fg = t.foreground?.name;
-  if (fg && !PLAIN_SHELLS.has(fg)) return true;
+  if (!t || (t.state && t.state !== "live")) return false;
+  if (t.status && typeof t.status === "object" && t.status.app) return true;
+  const fg = String(t.foreground?.name || "").toLowerCase();
+  if (fg && AGENT_PROCESS_NAMES.has(fg)) return true;
+  const ag = String(t.agent || "").toLowerCase();
+  if (ag && AGENT_PROCESS_NAMES.has(ag)) return true;
   return false;
 }
 

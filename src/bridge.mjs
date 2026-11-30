@@ -35,10 +35,21 @@ const STATUS_ICON = {
   finished: "⏹",
 };
 
+function cleanTopicSummary(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  return raw
+    .replace(/[*`_#>\[\]]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 48);
+}
+
 function formatTopicName(t) {
   const where = t.labels?.where || t.where || (t.cwd ? basename(t.cwd) : t.address);
   const app = getAgentApp(t);
-  return `${where} · ${app} [${t.address}]`.slice(0, 120);
+  const summary = cleanTopicSummary(t.status?.msg);
+  const base = summary ? `${where} · ${summary} [${t.address}]` : `${where} · ${app} [${t.address}]`;
+  return base.slice(0, 120);
 }
 
 function terminalKeyboard(address, status = "idle") {
@@ -193,18 +204,23 @@ export class HerdrTelegramBridge {
     try {
       const liveList = await hcFullLiveSnapshot();
       const liveKeys = new Set();
+      const eligibleKeys = new Set();
       this.terminals.clear();
       this.addrToKey.clear();
 
       for (const t of liveList) {
         const key = getSessionKey(t);
         liveKeys.add(key);
+        if (this.config.includeShells || isAgentTerminal(t)) {
+          eligibleKeys.add(key);
+        }
         this.terminals.set(key, t);
         this.addrToKey.set(t.address, key);
       }
 
       for (const [key, info] of Object.entries({ ...this.state.topics })) {
-        if (!liveKeys.has(key)) {
+        const keep = liveKeys.has(key) && (eligibleKeys.has(key) || Boolean(info.manual));
+        if (!keep) {
           await this.removeStaleTopic(key, info);
         }
       }
