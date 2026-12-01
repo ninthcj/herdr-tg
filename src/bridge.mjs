@@ -85,6 +85,8 @@ export class HerdrTelegramBridge {
     this.terminals = new Map();
     this.addrToKey = new Map();
     this.pushTimers = new Map();
+    this.workingSeenHash = new Map();
+    this.missCounts = new Map();
     this.pendingDirChoices = new Map();
     this.running = true;
     this.setupMode = !config.chatId || !config.allowedUserId;
@@ -220,8 +222,16 @@ export class HerdrTelegramBridge {
 
       for (const [key, info] of Object.entries({ ...this.state.topics })) {
         const keep = liveKeys.has(key) && (eligibleKeys.has(key) || Boolean(info.manual));
-        if (!keep) {
-          await this.removeStaleTopic(key, info);
+        if (keep) {
+          this.missCounts.delete(key);
+        } else {
+          const misses = (this.missCounts.get(key) || 0) + 1;
+          this.missCounts.set(key, misses);
+          if (misses >= 2) {
+            this.missCounts.delete(key);
+            this.workingSeenHash.delete(key);
+            await this.removeStaleTopic(key, info);
+          }
         }
       }
 
@@ -353,6 +363,40 @@ export class HerdrTelegramBridge {
     }
   }
 
+  async checkWorkingProgress() {
+    if (!this.running || this.setupMode) return;
+    if ((this.config.notifyMode || "on") === "off") return;
+    for (const [key, info] of Object.entries(this.state.topics)) {
+      if (!info?.threadId || this.pushTimers.has(key)) continue;
+      const liveTerm = this.terminals.get(key);
+      if (!liveTerm || getStatusState(liveTerm) !== "working") {
+        this.workingSeenHash.delete(key);
+        continue;
+      }
+      try {
+        const readLines = Math.max(this.config.readLines || 60, 60);
+        const raw = await hcRead(info.address, readLines);
+        const lines = cleanTerminalLines(raw);
+        const { delta, matched } = extractDeltaLines(lines, info.lastTail);
+        const outLines = (matched ? delta : lines.slice(-35)).filter((l) => l.trim());
+        const body = outLines.join("\n").trim();
+        if (!body) continue;
+        const h = hashText(body);
+        if (h === info.lastHash) {
+          this.workingSeenHash.delete(key);
+          continue;
+        }
+        if (this.workingSeenHash.get(key) === h) {
+          this.workingSeenHash.delete(key);
+          console.log(`[herdr-tg] progress push ${info.address} hash=${h}`);
+          await this.pushScreen(key, `💬 ${info.address} 进展更新`, false, false, "working");
+        } else {
+          this.workingSeenHash.set(key, h);
+        }
+      } catch {}
+    }
+  }
+
   startHcWatchers() {
     if (this.hcStarted) return;
     this.hcStarted = true;
@@ -360,6 +404,9 @@ export class HerdrTelegramBridge {
     setInterval(() => {
       if (this.running && !this.setupMode) this.reconcileWithHerdr(false);
     }, 20000);
+    setInterval(() => {
+      this.checkWorkingProgress();
+    }, 8000);
     // Show native Telegram "typing..." indicator in topics where the user is waiting on a working agent.
     setInterval(() => {
       if (!this.running || this.setupMode) return;
